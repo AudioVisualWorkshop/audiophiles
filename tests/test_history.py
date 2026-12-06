@@ -181,6 +181,7 @@ def test_history_manager_undo_latest(tmp_path):
     assert source.read_text() == "door audio"
     assert not destination.exists()
     assert manager.get_all() == []
+    assert manager.get_latest_redo() is entry
 
 def test_history_manager_undo_with_empty_history():
     manager = HistoryManager()
@@ -217,3 +218,225 @@ def test_history_manager_preserves_history_when_undo_fails(tmp_path):
 
     assert manager.get_latest() is original_entry
     assert destination.exists()
+
+
+def test_history_manager_redo_latest(tmp_path):
+    source = tmp_path / "Door.wav"
+    destination = tmp_path / "SFX_Door.wav"
+
+    source.write_text("door audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(source, destination),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+    entry = manager.get_latest()
+
+    manager.undo_latest(executor)
+
+    redone_entry = manager.redo_latest(executor)
+
+    assert redone_entry is entry
+    assert destination.exists()
+    assert destination.read_text() == "door audio"
+    assert not source.exists()
+    assert manager.get_latest() is entry
+    assert manager.get_latest_redo() is None
+
+
+def test_new_operation_clears_redo_history(tmp_path):
+    source = tmp_path / "Door.wav"
+    destination = tmp_path / "SFX_Door.wav"
+
+    source.write_text("door audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(source, destination),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+
+    manager.undo_latest(executor)
+
+    assert manager.get_latest_redo() is not None
+
+    new_destination = tmp_path / "FX_Door.wav"
+
+    new_plan = RenamePlan(
+        operations = [
+            RenameOperation(source, new_destination),
+        ]
+    )
+
+    executor.execute(new_plan)
+
+    assert manager.get_latest_redo() is None
+
+
+def test_history_manager_preserves_redo_history_when_redo_fails(tmp_path):
+    source = tmp_path / "Door.wav"
+    destination = tmp_path / "SFX_Door.wav"
+
+    source.write_text("door audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(source, destination),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+    entry = manager.get_latest()
+
+    manager.undo_latest(executor)
+
+    #Create another file at the original destination
+    destination.write_text("another audio file")
+
+    with pytest.raises(ValueError):
+        manager.redo_latest(executor)
+
+    assert manager.get_latest_redo() is entry
+    assert source.exists()
+    assert destination.exists()
+    assert destination.read_text() == "another audio file"
+
+
+def test_history_manager_redo_with_empty_history():
+    executor = RenameExecutor()
+    manager = executor.history_manager
+
+    with pytest.raises(ValueError, match = "No history available to redo."):
+        manager.redo_latest(executor)
+
+
+def test_history_manager_clear_removes_undo_and_redo_history(tmp_path):
+    source = tmp_path / "Door.wav"
+    destination = tmp_path / "SFX_Door.wav"
+
+    source.write_text("door audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(source, destination),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+
+    manager.undo_latest(executor)
+
+    assert manager.get_latest_redo() is not None
+
+    manager.clear()
+
+    assert manager.get_all() == []
+    assert manager.get_latest() is None
+    assert manager.get_latest_redo() is None
+
+
+def test_history_manager_batch_undo_and_redo(tmp_path):
+    door = tmp_path / "Door.wav"
+    window = tmp_path / "Window.wav"
+    footstep = tmp_path / "Footstep.wav"
+
+    renamed_door = tmp_path / "SFX_Door.wav"
+    renamed_window = tmp_path / "SFX_Window.wav"
+    renamed_footstep = tmp_path / "SFX_Footstep.wav"
+
+    door.write_text("door audio")
+    window.write_text("window audio")
+    footstep.write_text("footstep audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(door, renamed_door),
+            RenameOperation(window, renamed_window),
+            RenameOperation(footstep, renamed_footstep),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+
+    #Verify all files were renamed
+    assert renamed_door.exists()
+    assert renamed_window.exists()
+    assert renamed_footstep.exists()
+
+    #Undo the batch
+    manager.undo_latest(executor)
+
+    assert door.exists()
+    assert window.exists()
+    assert footstep.exists()
+
+    assert not renamed_door.exists()
+    assert not renamed_window.exists()
+    assert not renamed_footstep.exists()
+
+    #Redo the batch
+    manager.redo_latest(executor)
+
+    assert renamed_door.exists()
+    assert renamed_window.exists()
+    assert renamed_footstep.exists()
+
+    assert not door.exists()
+    assert not window.exists()
+    assert not footstep.exists()
+
+
+def test_history_manager_undo_and_redo_swap(tmp_path):
+    door = tmp_path / "Door.wav"
+    window = tmp_path / "Window.wav"
+
+    door.write_text("door audio")
+    window.write_text("window audio")
+
+    plan = RenamePlan(
+        operations = [
+            RenameOperation(door, window),
+            RenameOperation(window, door),
+        ]
+    )
+
+    executor = RenameExecutor()
+    executor.execute(plan)
+
+    manager = executor.history_manager
+
+    #Verify the swap
+    assert door.read_text() == "window audio"
+    assert window.read_text() == "door audio"
+
+    #Undo the swap
+    manager.undo_latest(executor)
+
+    assert door.read_text() == "door audio"
+    assert window.read_text() == "window audio"
+
+    #Redo the swap
+    manager.redo_latest(executor)
+
+    assert door.read_text() == "window audio"
+    assert window.read_text() == "door audio"

@@ -130,6 +130,8 @@ class RenameExecutor:
             raise
 
         if record_history:
+            self.history_manager.clear_redo()
+            
             self.history_manager.record(
                 RenameHistoryEntry(
                     plan = plan,
